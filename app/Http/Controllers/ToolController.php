@@ -1,0 +1,421 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Enums\Priority;
+use App\Enums\ProjectStatus;
+use App\Enums\TaskStatus;
+use App\Enums\Tool;
+use App\Models\Project;
+use App\Models\Task;
+use App\Models\TimeEntry;
+use App\Models\Workspace;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Inertia\Inertia;
+use Inertia\Response;
+
+class ToolController extends Controller
+{
+    public function projectManagement(Request $request): Response
+    {
+        $workspaceId = $request->session()->get(SelectWorkspaceController::SESSION_KEY);
+
+        return Inertia::render('tools/project-management', [
+            'tabs' => $this->tabs($request, Tool::ProjectManagement),
+
+            'overview' => Inertia::defer(function () use ($workspaceId) {
+                $projects = Project::query()->forWorkspace($workspaceId);
+                $tasks = Task::query()->forWorkspace($workspaceId);
+
+                return [
+                    'total_projects' => (clone $projects)->count(),
+                    'active_projects' => (clone $projects)->where('status', 'active')->count(),
+                    'total_tasks' => (clone $tasks)->count(),
+                    'tasks_done_this_week' => (clone $tasks)
+                        ->where('status', TaskStatus::Done)
+                        ->whereBetween('updated_at', [now()->startOfWeek(), now()->endOfWeek()])
+                        ->count(),
+                    'overdue_tasks' => (clone $tasks)
+                        ->whereNotIn('status', [TaskStatus::Done, TaskStatus::Cancelled])
+                        ->whereNotNull('due_date')
+                        ->where('due_date', '<', now()->toDateString())
+                        ->count(),
+                    'recent_projects' => Project::query()
+                        ->forWorkspace($workspaceId)
+                        ->with('creator:id,name')
+                        ->withCount('tasks')
+                        ->latest()
+                        ->limit(5)
+                        ->get()
+                        ->map(fn (Project $p) => [
+                            'id' => $p->id,
+                            'name' => $p->name,
+                            'status' => $p->status,
+                            'priority' => $p->priority,
+                            'tasks_count' => $p->tasks_count,
+                            'due_date' => $p->due_date?->toDateString(),
+                        ]),
+                ];
+            }),
+
+            'projects' => Inertia::defer(function () use ($workspaceId) {
+                return Project::query()
+                    ->forWorkspace($workspaceId)
+                    ->with('creator:id,name')
+                    ->withCount(['tasks', 'tasks as done_tasks_count' => fn ($q) => $q->where('status', TaskStatus::Done)])
+                    ->latest()
+                    ->get()
+                    ->map(fn (Project $p) => [
+                        'id' => $p->id,
+                        'name' => $p->name,
+                        'description' => $p->description,
+                        'status' => $p->status,
+                        'priority' => $p->priority,
+                        'start_date' => $p->start_date?->toDateString(),
+                        'due_date' => $p->due_date?->toDateString(),
+                        'tasks_count' => $p->tasks_count,
+                        'done_tasks_count' => $p->done_tasks_count,
+                        'creator' => ['id' => $p->creator?->id, 'name' => $p->creator?->name],
+                    ]);
+            }),
+
+            'tasks' => Inertia::defer(function () use ($workspaceId) {
+                $tasks = Task::query()
+                    ->forWorkspace($workspaceId)
+                    ->with(['assignee:id,name', 'project:id,name'])
+                    ->orderBy('sort_order')
+                    ->get()
+                    ->map(fn (Task $t) => [
+                        'id' => $t->id,
+                        'project_id' => $t->project_id,
+                        'project_name' => $t->project?->name,
+                        'title' => $t->title,
+                        'description' => $t->description,
+                        'status' => $t->status,
+                        'priority' => $t->priority,
+                        'due_date' => $t->due_date?->toDateString(),
+                        'sort_order' => $t->sort_order,
+                        'assignee' => $t->assignee ? ['id' => $t->assignee->id, 'name' => $t->assignee->name] : null,
+                    ]);
+
+                return collect(TaskStatus::cases())->mapWithKeys(
+                    fn (TaskStatus $status) => [
+                        $status->value => [
+                            'label' => $status->label(),
+                            'color' => $status->color(),
+                            'tasks' => $tasks->where('status', $status)->values(),
+                        ],
+                    ]
+                );
+            }),
+
+            'members' => Inertia::defer(function () use ($workspaceId) {
+                $workspace = Workspace::with('users:id,name,email')->find($workspaceId);
+
+                return $workspace?->users->map(fn ($u) => [
+                    'id' => $u->id,
+                    'name' => $u->name,
+                    'email' => $u->email,
+                ]) ?? [];
+            }),
+
+            'project_statuses' => collect(ProjectStatus::cases())->map(fn ($s) => [
+                'value' => $s->value, 'label' => $s->label(), 'color' => $s->color(),
+            ]),
+
+            'task_statuses' => collect(TaskStatus::cases())->map(fn ($s) => [
+                'value' => $s->value, 'label' => $s->label(), 'color' => $s->color(),
+            ]),
+
+            'priorities' => collect(Priority::cases())->map(fn ($p) => [
+                'value' => $p->value, 'label' => $p->label(), 'color' => $p->color(),
+            ]),
+        ]);
+    }
+
+    public function meetings(Request $request): Response
+    {
+        return Inertia::render('tools/meetings', [
+            'tabs' => $this->tabs($request, Tool::Meetings),
+        ]);
+    }
+
+    public function invoicing(Request $request): Response
+    {
+        return Inertia::render('tools/invoicing', [
+            'tabs' => $this->tabs($request, Tool::Invoicing),
+        ]);
+    }
+
+    public function timeTracking(Request $request): Response
+    {
+        $workspaceId = $request->session()->get(SelectWorkspaceController::SESSION_KEY);
+
+        $filters = $request->query('filter', []);
+        $entryPeriod = $filters['period'] ?? 'all';
+        $entryMonth = $filters['month'] ?? now()->format('Y-m');
+
+        return Inertia::render('tools/time-tracking', [
+            'tabs' => $this->tabs($request, Tool::TimeTracking),
+
+            'entry_filters' => [
+                'period' => $entryPeriod,
+                'month' => $entryMonth,
+            ],
+
+            'overview' => Inertia::defer(function () use ($workspaceId) {
+                $weekStart = Carbon::now()->startOfWeek();
+                $weekEnd = Carbon::now()->endOfWeek();
+
+                $weekEntries = TimeEntry::query()
+                    ->forWorkspace($workspaceId)
+                    ->completed()
+                    ->whereBetween('date', [$weekStart->toDateString(), $weekEnd->toDateString()]);
+
+                $totalSecondsThisWeek = (clone $weekEntries)->sum('duration_seconds');
+                $billableSecondsThisWeek = (clone $weekEntries)->where('billable', true)->sum('duration_seconds');
+
+                $runningCount = TimeEntry::query()
+                    ->forWorkspace($workspaceId)
+                    ->running()
+                    ->count();
+
+                $membersLoggedThisWeek = (clone $weekEntries)
+                    ->distinct('user_id')
+                    ->count('user_id');
+
+                $recentEntries = TimeEntry::query()
+                    ->forWorkspace($workspaceId)
+                    ->with(['user:id,name', 'project:id,name'])
+                    ->latest('date')
+                    ->latest('started_at')
+                    ->limit(10)
+                    ->get()
+                    ->map(fn (TimeEntry $e) => [
+                        'id' => $e->id,
+                        'description' => $e->description,
+                        'user' => ['id' => $e->user?->id, 'name' => $e->user?->name],
+                        'project' => $e->project ? ['id' => $e->project->id, 'name' => $e->project->name] : null,
+                        'date' => $e->date?->toDateString(),
+                        'started_at' => $e->started_at?->toIso8601String(),
+                        'ended_at' => $e->ended_at?->toIso8601String(),
+                        'duration_seconds' => $e->duration_seconds,
+                        'billable' => $e->billable,
+                        'invoiced' => $e->invoiced,
+                    ]);
+
+                return [
+                    'total_seconds_this_week' => $totalSecondsThisWeek,
+                    'billable_seconds_this_week' => $billableSecondsThisWeek,
+                    'running_count' => $runningCount,
+                    'members_logged_this_week' => $membersLoggedThisWeek,
+                    'recent_entries' => $recentEntries,
+                ];
+            }),
+
+            'entries' => Inertia::defer(function () use ($workspaceId, $entryPeriod, $entryMonth) {
+                $query = TimeEntry::query()
+                    ->forWorkspace($workspaceId)
+                    ->with(['user:id,name', 'project:id,name'])
+                    ->latest('date')
+                    ->latest('started_at');
+
+                // Running timers are always shown; period filter applies only to completed entries.
+                if ($entryPeriod !== 'all') {
+                    $query->where(function ($q) use ($entryPeriod, $entryMonth) {
+                        $q->whereNull('ended_at');
+
+                        if ($entryPeriod === 'today') {
+                            $q->orWhereDate('date', today());
+                        } elseif ($entryPeriod === 'week') {
+                            $q->orWhereBetween('date', [
+                                Carbon::now()->startOfWeek()->toDateString(),
+                                Carbon::now()->endOfWeek()->toDateString(),
+                            ]);
+                        } elseif ($entryPeriod === 'month') {
+                            [$year, $mon] = explode('-', $entryMonth);
+                            $q->orWhere(function ($inner) use ($year, $mon) {
+                                $inner->whereYear('date', $year)->whereMonth('date', $mon);
+                            });
+                        }
+                    });
+                }
+
+                return $query->get()->map(fn (TimeEntry $e) => [
+                    'id' => $e->id,
+                    'description' => $e->description,
+                    'user' => ['id' => $e->user?->id, 'name' => $e->user?->name],
+                    'project' => $e->project ? ['id' => $e->project->id, 'name' => $e->project->name] : null,
+                    'date' => $e->date?->toDateString(),
+                    'started_at' => $e->started_at?->toIso8601String(),
+                    'ended_at' => $e->ended_at?->toIso8601String(),
+                    'duration_seconds' => $e->duration_seconds,
+                    'billable' => $e->billable,
+                    'invoiced' => $e->invoiced,
+                ]);
+            }),
+
+            'timesheets' => Inertia::defer(function () use ($workspaceId, $request) {
+                $weekOffset = (int) $request->query('week', 0);
+                $weekStart = Carbon::now()->startOfWeek()->addWeeks($weekOffset);
+                $weekEnd = $weekStart->copy()->endOfWeek();
+
+                $entries = TimeEntry::query()
+                    ->forWorkspace($workspaceId)
+                    ->completed()
+                    ->whereBetween('date', [$weekStart->toDateString(), $weekEnd->toDateString()])
+                    ->with(['user:id,name'])
+                    ->get();
+
+                $days = collect(range(0, 6))->map(
+                    fn (int $i) => $weekStart->copy()->addDays($i)->toDateString()
+                );
+
+                $rows = $entries
+                    ->groupBy(fn (TimeEntry $e) => $e->user_id)
+                    ->map(function ($userEntries) use ($days) {
+                        $first = $userEntries->first();
+
+                        return [
+                            'user' => ['id' => $first->user?->id, 'name' => $first->user?->name],
+                            'days' => $days->mapWithKeys(fn (string $date) => [
+                                $date => $userEntries
+                                    ->filter(fn (TimeEntry $e) => $e->date->toDateString() === $date)
+                                    ->sum('duration_seconds'),
+                            ])->toArray(),
+                            'total' => $userEntries->sum('duration_seconds'),
+                        ];
+                    })
+                    ->values();
+
+                return [
+                    'week_start' => $weekStart->toDateString(),
+                    'week_end' => $weekEnd->toDateString(),
+                    'days' => $days->values(),
+                    'rows' => $rows,
+                ];
+            }),
+
+            'reports' => Inertia::defer(function () use ($workspaceId) {
+                $entries = TimeEntry::query()
+                    ->forWorkspace($workspaceId)
+                    ->completed()
+                    ->with(['user:id,name', 'project:id,name'])
+                    ->get();
+
+                $byProject = $entries
+                    ->groupBy(fn (TimeEntry $e) => $e->project_id ?? '__no_project__')
+                    ->map(function ($group) {
+                        $first = $group->first();
+
+                        return [
+                            'project' => $first->project
+                                ? ['id' => $first->project->id, 'name' => $first->project->name]
+                                : null,
+                            'total_seconds' => $group->sum('duration_seconds'),
+                            'billable_seconds' => $group->where('billable', true)->sum('duration_seconds'),
+                        ];
+                    })
+                    ->values();
+
+                $byMember = $entries
+                    ->groupBy(fn (TimeEntry $e) => $e->user_id)
+                    ->map(function ($group) {
+                        $first = $group->first();
+
+                        return [
+                            'user' => ['id' => $first->user?->id, 'name' => $first->user?->name],
+                            'total_seconds' => $group->sum('duration_seconds'),
+                            'billable_seconds' => $group->where('billable', true)->sum('duration_seconds'),
+                        ];
+                    })
+                    ->values();
+
+                return [
+                    'by_project' => $byProject,
+                    'by_member' => $byMember,
+                ];
+            }),
+
+            'billing' => Inertia::defer(function () use ($workspaceId) {
+                return TimeEntry::query()
+                    ->forWorkspace($workspaceId)
+                    ->completed()
+                    ->where('billable', true)
+                    ->where('invoiced', false)
+                    ->with(['user:id,name', 'project:id,name'])
+                    ->latest('date')
+                    ->get()
+                    ->map(fn (TimeEntry $e) => [
+                        'id' => $e->id,
+                        'description' => $e->description,
+                        'user' => ['id' => $e->user?->id, 'name' => $e->user?->name],
+                        'project' => $e->project ? ['id' => $e->project->id, 'name' => $e->project->name] : null,
+                        'date' => $e->date?->toDateString(),
+                        'duration_seconds' => $e->duration_seconds,
+                        'billable' => true,
+                        'invoiced' => false,
+                    ]);
+            }),
+
+            'projects' => Inertia::defer(function () use ($workspaceId) {
+                return Project::query()
+                    ->forWorkspace($workspaceId)
+                    ->orderBy('name')
+                    ->get()
+                    ->map(fn (Project $p) => ['id' => $p->id, 'name' => $p->name]);
+            }),
+        ]);
+    }
+
+    public function fileManagement(Request $request): Response
+    {
+        return Inertia::render('tools/file-management', [
+            'tabs' => $this->tabs($request, Tool::FileManagement),
+        ]);
+    }
+
+    public function expenses(Request $request): Response
+    {
+        return Inertia::render('tools/expenses', [
+            'tabs' => $this->tabs($request, Tool::Expenses),
+        ]);
+    }
+
+    public function proposals(Request $request): Response
+    {
+        return Inertia::render('tools/proposals', [
+            'tabs' => $this->tabs($request, Tool::Proposals),
+        ]);
+    }
+
+    public function knowledgeBase(Request $request): Response
+    {
+        return Inertia::render('tools/knowledge-base', [
+            'tabs' => $this->tabs($request, Tool::KnowledgeBase),
+        ]);
+    }
+
+    /**
+     * Resolve the configured tabs for a tool within the current workspace context.
+     *
+     * @return array<int, array{key: string, label: string}>
+     */
+    private function tabs(Request $request, Tool $tool): array
+    {
+        $workspaceId = $request->session()->get(SelectWorkspaceController::SESSION_KEY);
+
+        if (! $workspaceId) {
+            return $tool->availableTabs();
+        }
+
+        $workspace = Workspace::find($workspaceId);
+
+        if (! $workspace) {
+            return $tool->availableTabs();
+        }
+
+        return $workspace->toolTabs($tool);
+    }
+}
