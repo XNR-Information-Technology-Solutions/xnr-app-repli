@@ -1,0 +1,707 @@
+import { Head, router } from '@inertiajs/react';
+import {
+    BarChart3,
+    BookOpen,
+    Check,
+    Copy,
+    ExternalLink,
+    FileText,
+    FolderOpen,
+    LayoutDashboard,
+    Link2,
+    Link2Off,
+    Lock,
+    Plug,
+    Plus,
+    Receipt,
+    RefreshCw,
+    Settings,
+    Trash2,
+    Users,
+    UsersRound,
+    type LucideIcon,
+} from 'lucide-react';
+import { useState } from 'react';
+import { index as workspacesIndex, destroy as destroyWorkspace } from '@/actions/App/Http/Controllers/Admin/WorkspaceController';
+import {
+    store as inviteDev,
+    destroy as cancelInvitation,
+} from '@/actions/App/Http/Controllers/Admin/WorkspaceInvitationController';
+import {
+    store as enablePlugin,
+    update as updatePlugin,
+    destroy as disablePlugin,
+} from '@/actions/App/Http/Controllers/Admin/WorkspacePluginController';
+import {
+    generate as generatePortal,
+    revoke as revokePortal,
+} from '@/actions/App/Http/Controllers/Admin/WorkspacePortalController';
+import {
+    destroy as unassignDev,
+    update as updateUserRole,
+} from '@/actions/App/Http/Controllers/Admin/WorkspaceUserController';
+import { NetworkAnimation, computeBezierPath } from '@/components/network-animation';
+import type { NetworkNode } from '@/components/network-animation';
+import { PageHeader } from '@/components/page-header';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { SidePanelGenerator } from '@/generators/side-panel';
+import AppLayout from '@/layouts/app-layout';
+import { cn } from '@/lib/utils';
+import type { BreadcrumbItem, WorkspaceDetail as WorkspaceDetailType, WorkspaceDev, SidePanelDefinition } from '@/types';
+import type { PluginItem, PluginTab } from '@/types/plugin';
+
+const panels: SidePanelDefinition[] = [
+    {
+        key: 'delete',
+        title: 'Delete Workspace',
+        description: 'This action cannot be undone.',
+        side: 'right',
+        size: 'sm',
+    },
+    {
+        key: 'invite',
+        title: 'Invite Dev',
+        description: 'Search by name or email to invite a dev to this workspace.',
+        side: 'right',
+        size: 'md',
+    },
+    {
+        key: 'configure-tabs',
+        title: 'Configure Tabs',
+        description: 'Choose which tabs are visible for this plugin.',
+        side: 'right',
+        size: 'sm',
+    },
+];
+
+type Tab = 'team' | 'plugins' | 'portal';
+
+type Props = {
+    workspace: WorkspaceDetailType;
+    devs: WorkspaceDev[];
+    plugins: PluginItem[];
+};
+
+export default function AdminWorkspaceShow({ workspace, devs, plugins }: Props) {
+    const [confirmDelete, setConfirmDelete] = useState(false);
+    const [activeTab, setActiveTab] = useState<Tab>('team');
+    const [inviteOpen, setInviteOpen] = useState(false);
+    const [search, setSearch] = useState('');
+    const [configuringPlugin, setConfiguringPlugin] = useState<PluginItem | null>(null);
+    const [configureOpen, setConfigureOpen] = useState(false);
+    const [selectedTabs, setSelectedTabs] = useState<string[]>([]);
+    const [copied, setCopied] = useState(false);
+
+    const breadcrumbs: BreadcrumbItem[] = [
+        { title: 'Admin', href: '#' },
+        { title: 'Workspaces', href: workspacesIndex().url },
+        { title: workspace.name, href: '#' },
+    ];
+
+    function sendInvite(dev: WorkspaceDev) {
+        router.post(
+            inviteDev(workspace.slug).url,
+            { user_id: dev.id },
+            { preserveScroll: true },
+        );
+    }
+
+    function cancelInvite(dev: WorkspaceDev) {
+        if (dev.invitation_id === null) return;
+        router.delete(cancelInvitation({ workspace: workspace.slug, invitation: dev.invitation_id }).url, {
+            preserveScroll: true,
+        });
+    }
+
+    function removeMember(dev: WorkspaceDev) {
+        router.delete(unassignDev({ workspace: workspace.slug, user: dev.slug }).url, {
+            preserveScroll: true,
+        });
+    }
+
+    function changeDevRole(dev: WorkspaceDev, role: string) {
+        router.put(updateUserRole({ workspace: workspace.slug, user: dev.slug }).url, { role }, { preserveScroll: true });
+    }
+
+    function changePluginPortalRole(plugin: PluginItem, portalRole: string) {
+        router.patch(updatePlugin({ workspace: workspace.slug, plugin: plugin.key }).url, { portal_role: portalRole }, { preserveScroll: true });
+    }
+
+    function togglePlugin(plugin: PluginItem) {
+        if (plugin.enabled) {
+            router.delete(disablePlugin({ workspace: workspace.slug, plugin: plugin.key }).url, {
+                preserveScroll: true,
+            });
+        } else {
+            router.post(
+                enablePlugin(workspace.slug).url,
+                { plugin: plugin.key },
+                { preserveScroll: true },
+            );
+        }
+    }
+
+    function openConfigure(e: React.MouseEvent, plugin: PluginItem) {
+        e.stopPropagation();
+        setConfiguringPlugin(plugin);
+        setSelectedTabs(plugin.tabs.map((t) => t.key));
+        setConfigureOpen(true);
+    }
+
+    function toggleTab(key: string) {
+        setSelectedTabs((prev) =>
+            prev.includes(key)
+                ? prev.filter((k) => k !== key)
+                : [...prev, key],
+        );
+    }
+
+    function saveTabConfig() {
+        if (! configuringPlugin) return;
+        router.patch(
+            updatePlugin({ workspace: workspace.slug, plugin: configuringPlugin.key }).url,
+            { tabs: selectedTabs },
+            {
+                preserveScroll: true,
+                onSuccess: () => setConfigureOpen(false),
+            },
+        );
+    }
+
+    function deleteWorkspace() {
+        router.delete(destroyWorkspace(workspace.slug).url);
+    }
+
+    function handleGeneratePortal() {
+        router.post(generatePortal(workspace.slug).url, {}, { preserveScroll: true });
+    }
+
+    function handleRevokePortal() {
+        router.delete(revokePortal(workspace.slug).url, { preserveScroll: true });
+    }
+
+    function copyPortalLink() {
+        if (! workspace.portal_url) { return; }
+        navigator.clipboard.writeText(workspace.portal_url).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+        });
+    }
+
+    const assignedCount = devs.filter((d) => d.status === 'assigned').length;
+    const pendingCount = devs.filter((d) => d.status === 'pending').length;
+    const enabledCount = plugins.filter((p) => p.enabled).length;
+
+    const activeRelations = devs.filter((d) => d.status !== 'none');
+    const searchResults = search.length > 0
+        ? devs.filter(
+            (d) =>
+                d.status === 'none' &&
+                (d.name.toLowerCase().includes(search.toLowerCase()) ||
+                    d.email.toLowerCase().includes(search.toLowerCase())),
+        )
+        : [];
+
+    const tabs: { key: Tab; label: string; count?: string }[] = [
+        { key: 'team', label: 'Dev Team', count: pendingCount > 0 ? `${assignedCount} + ${pendingCount} pending` : `${assignedCount}` },
+        { key: 'plugins', label: 'Plugins', count: `${enabledCount}/${plugins.length}` },
+        { key: 'portal', label: 'Client Portal' },
+    ];
+
+    return (
+        <AppLayout breadcrumbs={breadcrumbs}>
+            <Head title={`${workspace.name} — Workspace`} />
+
+            <div className="flex flex-col gap-6 p-6">
+                {/* Header */}
+                <PageHeader
+                    backHref={workspacesIndex().url}
+                    title={workspace.name}
+                    badge={<StatusBadge status={workspace.status} />}
+                    actions={
+                        <SidePanelGenerator
+                            panel={panels[0]}
+                            open={confirmDelete}
+                            onOpenChange={setConfirmDelete}
+                            trigger={
+                                <Button variant="ghost" size="sm" className="gap-1.5 text-destructive hover:text-destructive">
+                                    <Trash2 className="size-4" />
+                                    Delete
+                                </Button>
+                            }
+                        >
+                            <p className="text-sm text-muted-foreground">
+                                Permanently remove <strong>{workspace.name}</strong> and all dev
+                                assignments?
+                            </p>
+                            <div className="flex flex-col gap-2">
+                                <Button variant="destructive" onClick={deleteWorkspace}>
+                                    Delete Workspace
+                                </Button>
+                                <Button variant="outline" onClick={() => setConfirmDelete(false)}>
+                                    Cancel
+                                </Button>
+                            </div>
+                        </SidePanelGenerator>
+                    }
+                />
+
+                {/* Tabs */}
+                <div className="flex gap-1 border-b">
+                    {tabs.map((tab) => (
+                        <button
+                            key={tab.key}
+                            type="button"
+                            onClick={() => setActiveTab(tab.key)}
+                            className={cn(
+                                'flex items-center gap-1.5 border-b-2 px-3 pb-2 text-sm transition-colors',
+                                activeTab === tab.key
+                                    ? 'border-foreground text-foreground'
+                                    : 'border-transparent text-muted-foreground hover:text-foreground',
+                            )}
+                        >
+                            {tab.label}
+                            {tab.count !== undefined && (
+                                <span className="rounded-full bg-muted px-1.5 py-0.5 text-xs leading-none">
+                                    {tab.count}
+                                </span>
+                            )}
+                        </button>
+                    ))}
+                </div>
+
+                {/* Tab: Team */}
+                {activeTab === 'team' && (
+                    <>
+                        {/* Toolbar */}
+                        <div className="flex items-center justify-between">
+                            <p className="text-sm text-muted-foreground">
+                                {assignedCount} member{assignedCount !== 1 ? 's' : ''}
+                                {pendingCount > 0 && `, ${pendingCount} pending`}
+                            </p>
+
+                            <SidePanelGenerator
+                                panel={panels.find((p) => p.key === 'invite')!}
+                                open={inviteOpen}
+                                onOpenChange={(o) => {
+                                    setInviteOpen(o);
+                                    if (!o) setSearch('');
+                                }}
+                                trigger={
+                                    <Button size="sm" variant="outline" className="gap-1.5">
+                                        <Plus className="size-4" />
+                                        Invite Dev
+                                    </Button>
+                                }
+                            >
+                                <Input
+                                    placeholder="Search by name or email..."
+                                    value={search}
+                                    onChange={(e) => setSearch(e.target.value)}
+                                    autoFocus
+                                />
+
+                                {search.length === 0 && (
+                                    <p className="text-sm text-muted-foreground">Start typing to search for a dev.</p>
+                                )}
+
+                                {search.length > 0 && searchResults.length === 0 && (
+                                    <p className="text-sm text-muted-foreground">No devs found matching &ldquo;{search}&rdquo;.</p>
+                                )}
+
+                                {searchResults.length > 0 && (
+                                    <div className="flex flex-col gap-2">
+                                        {searchResults.map((dev) => (
+                                            <div
+                                                key={dev.id}
+                                                className="flex items-center justify-between rounded-lg border p-3"
+                                            >
+                                                <div className="flex items-center gap-3">
+                                                    <span className="flex size-8 shrink-0 items-center justify-center rounded-full border bg-background text-sm font-medium uppercase">
+                                                        {dev.name.slice(0, 1)}
+                                                    </span>
+                                                    <div>
+                                                        <p className="text-sm font-medium leading-tight">{dev.name}</p>
+                                                        <p className="text-xs text-muted-foreground">{dev.email}</p>
+                                                    </div>
+                                                </div>
+                                                <Button
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-7 shrink-0 px-2 text-xs"
+                                                    onClick={() => {
+                                                        sendInvite(dev);
+                                                        setSearch('');
+                                                    }}
+                                                >
+                                                    Invite
+                                                </Button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                )}
+                            </SidePanelGenerator>
+                        </div>
+
+                        {/* Team list */}
+                        {activeRelations.length === 0 ? (
+                            <div className="flex flex-col items-center gap-2 rounded-xl border py-10 text-center">
+                                <UsersRound className="size-8 text-muted-foreground/50" />
+                                <p className="text-sm text-muted-foreground">No devs assigned yet. Use the button above to invite one.</p>
+                            </div>
+                        ) : (
+                            <div className="flex flex-col divide-y divide-border/40 overflow-hidden rounded-xl border">
+                                {activeRelations.map((dev) => (
+                                    <div key={dev.id} className="flex items-center gap-3 px-4 py-3">
+                                        <span className="flex size-8 shrink-0 items-center justify-center rounded-full border bg-background text-sm font-medium uppercase">
+                                            {dev.name.slice(0, 1)}
+                                        </span>
+                                        <div className="flex min-w-0 flex-1 flex-col">
+                                            <span className="text-sm font-medium leading-tight">{dev.name}</span>
+                                            <span className="truncate text-xs text-muted-foreground">{dev.email}</span>
+                                        </div>
+                                        {dev.status === 'pending' ? (
+                                            <>
+                                                <span className="shrink-0 text-xs text-amber-500">Invite sent</span>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    onClick={() => cancelInvite(dev)}
+                                                    className="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
+                                                >
+                                                    Cancel
+                                                </Button>
+                                            </>
+                                        ) : (
+                                            <>
+                                                <Select
+                                                    value={dev.workspace_role ?? 'viewer'}
+                                                    onValueChange={(role) => changeDevRole(dev, role)}
+                                                >
+                                                    <SelectTrigger className="h-8 w-28 text-xs">
+                                                        <SelectValue />
+                                                    </SelectTrigger>
+                                                    <SelectContent>
+                                                        <SelectItem value="manager">Manager</SelectItem>
+                                                        <SelectItem value="editor">Editor</SelectItem>
+                                                        <SelectItem value="viewer">Viewer</SelectItem>
+                                                    </SelectContent>
+                                                </Select>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    onClick={() => removeMember(dev)}
+                                                    className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive"
+                                                >
+                                                    Remove
+                                                </Button>
+                                            </>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </>
+                )}
+
+                {/* Tab: Plugins */}
+                {activeTab === 'plugins' && (
+                    <>
+                        {plugins.length === 0 ? (
+                            <div className="flex flex-col items-center gap-2 rounded-xl border py-10 text-center">
+                                <Plug className="size-8 text-muted-foreground/50" />
+                                <p className="text-sm text-muted-foreground">No plugins available.</p>
+                            </div>
+                        ) : (
+                            <div className="flex flex-col gap-4">
+                                <PluginNetworkAnimation plugins={plugins} onToggle={togglePlugin} />
+                                <div className="flex flex-col divide-y divide-border/40 overflow-hidden rounded-xl border">
+                                {plugins.map((plugin) => (
+                                    <div
+                                        key={plugin.key}
+                                        className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-muted/30"
+                                    >
+                                        <span className={cn(
+                                            'flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background text-muted-foreground transition-colors',
+                                            plugin.enabled && 'border-blue-500/40 bg-blue-500/10 text-blue-400',
+                                        )}>
+                                            <PluginIcon name={plugin.icon} />
+                                        </span>
+                                        <div className="flex min-w-0 flex-1 flex-col">
+                                            <span className={cn(
+                                                'text-sm font-medium leading-tight',
+                                                plugin.enabled ? 'text-foreground' : 'text-muted-foreground',
+                                            )}>
+                                                {plugin.label}
+                                            </span>
+                                            <span className="truncate text-xs text-muted-foreground">
+                                                {plugin.description}
+                                            </span>
+                                        </div>
+                                        {plugin.enabled ? (
+                                            <button
+                                                type="button"
+                                                onClick={(e) => openConfigure(e, plugin)}
+                                                className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                                            >
+                                                <Settings className="size-3" />
+                                                Configure tabs
+                                                <span className="rounded-full bg-muted px-1.5 py-0.5 text-xs leading-none">
+                                                    {plugin.tabs.length}/{plugin.available_tabs.length}
+                                                </span>
+                                            </button>
+                                        ) : (
+                                            <span className="shrink-0 text-xs text-muted-foreground/40">disabled</span>
+                                        )}
+                                    </div>
+                                ))}
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Configure tabs side panel */}
+                        <SidePanelGenerator
+                            panel={panels.find((p) => p.key === 'configure-tabs')!}
+                            open={configureOpen}
+                            onOpenChange={setConfigureOpen}
+                        >
+                            {configuringPlugin && (
+                                <div className="flex flex-col gap-4">
+                                    <div className="flex flex-col gap-3">
+                                        {configuringPlugin.available_tabs.map((tab: PluginTab) => (
+                                            <label
+                                                key={tab.key}
+                                                className="flex cursor-pointer items-center gap-3 rounded-lg border p-3 transition-colors hover:bg-muted/50"
+                                            >
+                                                <Checkbox
+                                                    checked={selectedTabs.includes(tab.key)}
+                                                    onCheckedChange={() => toggleTab(tab.key)}
+                                                    disabled={
+                                                        selectedTabs.includes(tab.key) &&
+                                                        selectedTabs.length === 1
+                                                    }
+                                                />
+                                                <span className="text-sm font-medium">{tab.label}</span>
+                                            </label>
+                                        ))}
+                                    </div>
+                                    <div className="flex flex-col gap-2 pt-1">
+                                        <Button
+                                            onClick={saveTabConfig}
+                                            disabled={selectedTabs.length === 0}
+                                        >
+                                            Save
+                                        </Button>
+                                        <Button variant="outline" onClick={() => setConfigureOpen(false)}>
+                                            Cancel
+                                        </Button>
+                                    </div>
+                                </div>
+                            )}
+                        </SidePanelGenerator>
+                    </>
+                )}
+
+                {/* Tab: Portal */}
+                {activeTab === 'portal' && (
+                    <div className="flex flex-col gap-8">
+                        {/* Portal plugin roles */}
+                        <div className="flex flex-col gap-4">
+                            <div>
+                                <h2 className="text-sm font-semibold text-foreground">Permissions</h2>
+                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                    Controls what portal clients can do per plugin. Editor can create and edit; Viewer is read-only.
+                                </p>
+                            </div>
+
+                            {plugins.filter((p) => p.enabled).length === 0 ? (
+                                <div className="flex flex-col items-center gap-2 rounded-xl border py-10 text-center">
+                                    <Lock className="size-8 text-muted-foreground/50" />
+                                    <p className="text-sm text-muted-foreground">No plugins enabled for this workspace.</p>
+                                </div>
+                            ) : (
+                                <div className="flex flex-col divide-y divide-border/40 overflow-hidden rounded-xl border">
+                                    {plugins.filter((p) => p.enabled).map((plugin) => (
+                                        <div key={plugin.key} className="flex items-center gap-3 px-4 py-3">
+                                            <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-blue-500/10 text-blue-400">
+                                                <PluginIcon name={plugin.icon} />
+                                            </span>
+                                            <div className="flex min-w-0 flex-1 flex-col">
+                                                <span className="text-sm font-medium leading-tight">{plugin.label}</span>
+                                                <span className="truncate text-xs text-muted-foreground">Portal access</span>
+                                            </div>
+                                            <Select value={plugin.portal_role} onValueChange={(role) => changePluginPortalRole(plugin, role)}>
+                                                <SelectTrigger className="w-30 h-8 text-xs">
+                                                    <SelectValue />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="editor">Editor</SelectItem>
+                                                    <SelectItem value="viewer">Viewer</SelectItem>
+                                                </SelectContent>
+                                            </Select>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Portal link card */}
+                        <div className="rounded-xl border bg-card p-6">
+                            <div className="mb-4 flex items-center justify-between">
+                                <div>
+                                    <h2 className="text-sm font-medium text-foreground">Client Portal</h2>
+                                    <p className="mt-0.5 text-xs text-muted-foreground">
+                                        Share this link so the client can view their projects and tasks.
+                                    </p>
+                                </div>
+                            </div>
+
+                            {workspace.portal_url ? (
+                                <div className="flex flex-col gap-3">
+                                    <div className="flex items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2">
+                                        <Link2 className="size-4 shrink-0 text-muted-foreground" />
+                                        <span className="flex-1 truncate font-mono text-sm text-muted-foreground">
+                                            {workspace.portal_url}
+                                        </span>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                        <Button size="sm" variant="outline" onClick={copyPortalLink} className="gap-1.5">
+                                            {copied ? <Check className="size-4 text-green-500" /> : <Copy className="size-4" />}
+                                            {copied ? 'Copied' : 'Copy link'}
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="gap-1.5"
+                                            onClick={() => window.open(workspace.portal_url!, '_blank')}
+                                        >
+                                            <ExternalLink className="size-4" />
+                                            Preview
+                                        </Button>
+                                        <Button size="sm" variant="outline" onClick={handleGeneratePortal} className="gap-1.5">
+                                            <RefreshCw className="size-4" />
+                                            Regenerate
+                                        </Button>
+                                        <Button
+                                            size="sm"
+                                            variant="ghost"
+                                            onClick={handleRevokePortal}
+                                            className="gap-1.5 text-destructive hover:text-destructive"
+                                        >
+                                            <Link2Off className="size-4" />
+                                            Revoke
+                                        </Button>
+                                    </div>
+                                </div>
+                            ) : (
+                                <Button size="sm" onClick={handleGeneratePortal} className="gap-1.5">
+                                    <Link2 className="size-4" />
+                                    Generate portal link
+                                </Button>
+                            )}
+                        </div>
+                    </div>
+                )}
+
+            </div>
+        </AppLayout>
+    );
+}
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
+
+function StatusBadge({ status }: { status: 'active' | 'inactive' }) {
+    return (
+        <Badge
+            variant="outline"
+            className={cn(
+                'text-xs',
+                status === 'active'
+                    ? 'border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-400'
+                    : 'border-muted-foreground/30 text-muted-foreground',
+            )}
+        >
+            {status}
+        </Badge>
+    );
+}
+
+const iconMap: Record<string, LucideIcon> = {
+    'bar-chart-3': BarChart3,
+    'book-open': BookOpen,
+    'file-text': FileText,
+    'folder-open': FolderOpen,
+    'layout-dashboard': LayoutDashboard,
+    receipt: Receipt,
+    users: Users,
+    'users-round': UsersRound,
+};
+
+function PluginIcon({ name }: { name: string }) {
+    const Icon = iconMap[name] ?? Plug;
+    return <Icon className="size-4" />;
+}
+
+// ─── Plugin Network Animation ─────────────────────────────────────────────────
+
+function PluginNetworkAnimation({ plugins, onToggle }: { plugins: PluginItem[]; onToggle: (plugin: PluginItem) => void }) {
+    const W = 640, H = 290;
+    const HUB_CX = 320, HUB_CY = 145, HUB_R = 32, NODE_R = 26;
+    const positions: [number, number][] = [
+        [58, 42], [193, 42], [447, 42], [582, 42],
+        [58, 248], [193, 248], [447, 248], [582, 248],
+    ];
+
+    const enabledCount = plugins.filter((p) => p.enabled).length;
+    const nodes: NetworkNode[] = plugins.slice(0, 8).map((plugin, i) => ({
+        id: plugin.key,
+        cx: positions[i][0],
+        cy: positions[i][1],
+        label: plugin.label.slice(0, 2).toUpperCase(),
+        sublabel: plugin.label.length > 12 ? plugin.label.slice(0, 12) + '\u2026' : plugin.label,
+        sublabelSide: (i < 4 ? 'above' : 'below') as 'above' | 'below',
+        active: plugin.enabled,
+        path: computeBezierPath(HUB_CX, HUB_CY, HUB_R, NODE_R, positions[i][0], positions[i][1], 22),
+        particleDur: 1.5,
+        particleDelay: i * 0.13,
+    }));
+
+    return (
+        <NetworkAnimation
+            width={W}
+            height={H}
+            hub={{
+                cx: HUB_CX,
+                cy: HUB_CY,
+                r: HUB_R,
+                line1: 'WS',
+                line2: 'HUB',
+                counter: `${enabledCount}/${plugins.length}`,
+                activeCount: enabledCount,
+            }}
+            nodes={nodes}
+            nodeR={NODE_R}
+            svgClassName="h-64 w-full"
+            active={enabledCount > 0}
+            onNodeClick={(id) => {
+                const plugin = plugins.find((p) => p.key === id);
+                if (plugin) onToggle(plugin);
+            }}
+            onHubClick={() => {
+                const allEnabled = plugins.every((p) => p.enabled);
+                plugins.forEach((p) => {
+                    if (allEnabled ? p.enabled : !p.enabled) onToggle(p);
+                });
+            }}
+            footer={{
+                left: enabledCount > 0 ? `${enabledCount} plugin${enabledCount > 1 ? 's' : ''} active` : 'No plugins active',
+                right: plugins.length - enabledCount > 0 ? `${plugins.length - enabledCount} inactive` : 'All active',
+            }}
+            idPrefix="plugins"
+        />
+    );
+}

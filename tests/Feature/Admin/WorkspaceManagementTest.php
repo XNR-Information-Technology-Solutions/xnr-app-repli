@@ -1,0 +1,243 @@
+<?php
+
+use App\Enums\InvitationStatus;
+use App\Enums\Plugin;
+use App\Enums\UserRole;
+use App\Models\User;
+use App\Models\Workspace;
+use App\Models\WorkspaceInvitation;
+
+// ─── Access control ──────────────────────────────────────────────────────────
+
+test('guests are redirected from the workspaces index', function () {
+    $this->get(route('admin.workspaces.index'))->assertRedirect(route('login'));
+});
+
+test('non-superadmin users cannot access the workspaces index', function () {
+    $user = User::factory()->create(['role' => UserRole::User]);
+    $this->actingAs($user)->get(route('admin.workspaces.index'))->assertForbidden();
+});
+
+// ─── Index ────────────────────────────────────────────────────────────────────
+
+test('superadmin can list workspaces', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    Workspace::factory()->count(3)->create();
+
+    $this->actingAs($superadmin)
+        ->get(route('admin.workspaces.index'))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->component('admin/workspaces/index')
+            ->has('resource')
+            ->has('data.data', 3)
+        );
+});
+
+// ─── Store ────────────────────────────────────────────────────────────────────
+
+test('superadmin can create a workspace', function () {
+    $superadmin = User::factory()->superadmin()->create();
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.store'), [
+            'name' => 'Test Corp',
+        ])
+        ->assertRedirect(route('admin.workspaces.index'));
+
+    expect(Workspace::where('name', 'Test Corp')->exists())->toBeTrue();
+});
+
+test('workspace creation requires a name', function () {
+    $superadmin = User::factory()->superadmin()->create();
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.store'), ['name' => ''])
+        ->assertSessionHasErrors('name');
+});
+
+test('a slug is auto-generated when creating a workspace', function () {
+    $superadmin = User::factory()->superadmin()->create();
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.store'), ['name' => 'Acme Solutions']);
+
+    expect(Workspace::where('slug', 'acme-solutions')->exists())->toBeTrue();
+});
+
+// ─── Show ─────────────────────────────────────────────────────────────────────
+
+test('superadmin can view workspace detail', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $workspace = Workspace::factory()->create();
+
+    $this->actingAs($superadmin)
+        ->get(route('admin.workspaces.show', $workspace))
+        ->assertOk()
+        ->assertInertia(fn ($page) => $page
+            ->component('admin/workspaces/show')
+            ->has('workspace')
+            ->has('devs')
+            ->has('plugins')
+        );
+});
+
+// ─── Dev assignment ───────────────────────────────────────────────────────────
+
+test('superadmin can assign a dev to a workspace', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $dev = User::factory()->create(['role' => UserRole::User]);
+    $workspace = Workspace::factory()->create();
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.users.store', $workspace), ['user_id' => $dev->id, 'role' => 'viewer'])
+        ->assertRedirect();
+
+    expect($workspace->users()->where('user_id', $dev->id)->exists())->toBeTrue();
+});
+
+test('superadmin can unassign a dev from a workspace', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $dev = User::factory()->create(['role' => UserRole::User]);
+    $workspace = Workspace::factory()->create();
+    $workspace->users()->attach($dev->id);
+
+    $this->actingAs($superadmin)
+        ->delete(route('admin.workspaces.users.destroy', [$workspace, $dev]))
+        ->assertRedirect();
+
+    expect($workspace->users()->where('user_id', $dev->id)->exists())->toBeFalse();
+});
+
+test('assigning the same dev twice does not create a duplicate row', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $dev = User::factory()->create(['role' => UserRole::User]);
+    $workspace = Workspace::factory()->create();
+    $workspace->users()->attach($dev->id);
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.users.store', $workspace), ['user_id' => $dev->id]);
+
+    expect($workspace->users()->where('user_id', $dev->id)->count())->toBe(1);
+});
+
+// ─── Plugin management ────────────────────────────────────────────────────────
+
+test('superadmin can enable a plugin for a workspace', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $workspace = Workspace::factory()->create();
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.plugins.store', $workspace), ['plugin' => Plugin::Crm->value])
+        ->assertRedirect();
+
+    expect($workspace->hasPlugin(Plugin::Crm))->toBeTrue();
+});
+
+test('superadmin can disable a plugin for a workspace', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $workspace = Workspace::factory()->create();
+    $workspace->enablePlugin(Plugin::Crm);
+
+    $this->actingAs($superadmin)
+        ->delete(route('admin.workspaces.plugins.destroy', [$workspace, Plugin::Crm->value]))
+        ->assertRedirect();
+
+    expect($workspace->hasPlugin(Plugin::Crm))->toBeFalse();
+});
+
+test('enabling the same plugin twice does not create a duplicate row', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $workspace = Workspace::factory()->create();
+    $workspace->enablePlugin(Plugin::Crm);
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.plugins.store', $workspace), ['plugin' => Plugin::Crm->value]);
+
+    expect($workspace->workspacePlugins()->count())->toBe(1);
+});
+
+test('enabling a plugin with an invalid value is rejected', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $workspace = Workspace::factory()->create();
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.plugins.store', $workspace), ['plugin' => 'not_a_plugin'])
+        ->assertSessionHasErrors('plugin');
+});
+
+// ─── Invitation management ────────────────────────────────────────────────────
+
+test('superadmin can invite a dev to a workspace', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $dev = User::factory()->create(['role' => UserRole::User]);
+    $workspace = Workspace::factory()->create();
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.invitations.store', $workspace), ['user_id' => $dev->id])
+        ->assertRedirect();
+
+    expect(
+        WorkspaceInvitation::where('workspace_id', $workspace->id)
+            ->where('user_id', $dev->id)
+            ->where('status', InvitationStatus::Pending->value)
+            ->exists()
+    )->toBeTrue();
+});
+
+test('sending a duplicate invite does not create a second pending invitation', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $dev = User::factory()->create(['role' => UserRole::User]);
+    $workspace = Workspace::factory()->create();
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.invitations.store', $workspace), ['user_id' => $dev->id]);
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.invitations.store', $workspace), ['user_id' => $dev->id]);
+
+    expect($workspace->invitations()->where('user_id', $dev->id)->count())->toBe(1);
+});
+
+test('superadmin can cancel a pending invitation', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $dev = User::factory()->create(['role' => UserRole::User]);
+    $workspace = Workspace::factory()->create();
+
+    $invitation = WorkspaceInvitation::create([
+        'workspace_id' => $workspace->id,
+        'user_id' => $dev->id,
+        'invited_by' => $superadmin->id,
+        'status' => InvitationStatus::Pending->value,
+    ]);
+
+    $this->actingAs($superadmin)
+        ->delete(route('admin.workspaces.invitations.destroy', [$workspace, $invitation]))
+        ->assertRedirect();
+
+    expect(WorkspaceInvitation::find($invitation->id))->toBeNull();
+});
+
+test('cannot invite a dev who is already a member', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $dev = User::factory()->create(['role' => UserRole::User]);
+    $workspace = Workspace::factory()->create();
+    $workspace->users()->attach($dev->id);
+
+    $this->actingAs($superadmin)
+        ->post(route('admin.workspaces.invitations.store', $workspace), ['user_id' => $dev->id])
+        ->assertStatus(422);
+});
+
+// ─── Delete ───────────────────────────────────────────────────────────────────
+
+test('superadmin can delete a workspace', function () {
+    $superadmin = User::factory()->superadmin()->create();
+    $workspace = Workspace::factory()->create();
+
+    $this->actingAs($superadmin)
+        ->delete(route('admin.workspaces.destroy', $workspace))
+        ->assertRedirect(route('admin.workspaces.index'));
+
+    expect(Workspace::find($workspace->id))->toBeNull();
+});
